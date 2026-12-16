@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.6.0] - 2026-12-16
+
+### ✨ Added
+
+- Select text on replies: the new button next to Copy opens the whole reply as one selectable text, the same view your own messages have in their long-press menu. Quote works there too.
+
+### 🐛 Fixed
+
+- Selecting words in a reply stopped at the end of a paragraph or list row, so a drag couldn't reach the lines above or below. A selection now runs across paragraphs, headings and lists. It still stops at code blocks, tables and quotes; use Select text for those.
+
 ## [1.5.0] - 2026-11-23
 
 ### ✨ Added
