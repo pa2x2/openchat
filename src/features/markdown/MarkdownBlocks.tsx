@@ -1,8 +1,9 @@
 /**
- * Renders parsed markdown blocks. Each block is its own memoized component,
- * keyed by its source offset (see `keyedBlocks`), so while a reply streams
- * only the block that is still growing renders again; finished blocks keep
- * their native views and state.
+ * Renders parsed markdown blocks. Each run of text-only blocks (see `flow.ts`)
+ * and each other block is its own memoized component, keyed by its first
+ * block's source offset (see `keyedBlocks`), so while a reply streams only the
+ * part that is still growing renders again; finished ones keep their native
+ * views and state.
  */
 
 import {
@@ -30,45 +31,20 @@ import {
   tableRows,
 } from "./blocks";
 import { CodeBlock } from "./CodeBlock";
+import { flowSpans, inlineSpans, isFlowing, spanText, type Span } from "./flow";
 import type { MarkdownNode } from "./parse";
 import { HighlightScope } from "./quoting";
-import { MONOSPACE, type MarkdownTheme } from "./styles";
-
-function isSafeLink(url: string): boolean {
-  return /^(https?:\/\/|mailto:)/i.test(url.trim());
-}
+import type { MarkdownTheme } from "./styles";
 
 function openLink(url: string) {
   void Linking.openURL(url).catch(() => undefined);
 }
 
-/** The words to light up in a paragraph, and how far into its text rendering has got. */
+/** The words to light up in a text view, and how far into its text rendering has got. */
 interface Mark {
   start: number;
   end: number;
   at: number;
-}
-
-/** A paragraph's text as its `Text` shows it, which is what a selection in it picks from. */
-function inlineText(nodes: readonly MarkdownNode[]): string {
-  return nodes
-    .map((node) => {
-      switch (node.type) {
-        case "text":
-        case "html_inline":
-        case "math_inline":
-        case "code_inline":
-          return node.content ?? "";
-        case "soft_break":
-        case "line_break":
-          return "\n";
-        case "image":
-          return node.alt ?? "";
-        default:
-          return inlineText(node.children ?? []);
-      }
-    })
-    .join("");
 }
 
 function marked(content: string, mark: Mark | null, theme: MarkdownTheme, key: number): ReactNode {
@@ -87,93 +63,37 @@ function marked(content: string, mark: Mark | null, theme: MarkdownTheme, key: n
   );
 }
 
-function renderInline(
-  nodes: readonly MarkdownNode[],
-  theme: MarkdownTheme,
-  mark: Mark | null = null,
-): ReactNode[] {
-  return nodes.map((node, index) => {
-    switch (node.type) {
-      case "text":
-      case "html_inline":
-      case "math_inline":
-        return marked(node.content ?? "", mark, theme, index);
-      case "soft_break":
-      case "line_break":
-        if (mark) mark.at += 1;
-        return "\n";
-      case "bold":
-        return (
-          <Text key={index} style={{ fontWeight: "700" }}>
-            {renderInline(node.children ?? [], theme, mark)}
-          </Text>
-        );
-      case "italic":
-        return (
-          <Text key={index} style={{ fontStyle: "italic" }}>
-            {renderInline(node.children ?? [], theme, mark)}
-          </Text>
-        );
-      case "strikethrough":
-        return (
-          <Text key={index} style={{ color: theme.muted, textDecorationLine: "line-through" }}>
-            {renderInline(node.children ?? [], theme, mark)}
-          </Text>
-        );
-      case "code_inline":
-        return (
-          <Text
-            key={index}
-            style={{
-              fontFamily: MONOSPACE,
-              fontSize: 14,
-              backgroundColor: theme.inlineCodeBackground,
-            }}
-          >
-            {marked(node.content ?? "", mark, theme, 0)}
-          </Text>
-        );
-      case "link": {
-        const href = node.href ?? "";
-        const children = renderInline(node.children ?? [], theme, mark);
-        if (!isSafeLink(href)) return <Text key={index}>{children}</Text>;
-        return (
-          <Text
-            key={index}
-            accessibilityRole="link"
-            onPress={() => openLink(href)}
-            style={{ color: theme.link, textDecorationLine: "underline" }}
-          >
-            {children}
-          </Text>
-        );
-      }
-      case "image":
-        if (mark) mark.at += node.alt?.length ?? 0;
-        // Remote images are never fetched; the alt text stands in.
-        return node.alt ? (
-          <Text key={index} style={{ color: theme.muted }}>
-            {node.alt}
-          </Text>
-        ) : null;
-      default:
-        return <Text key={index}>{renderInline(node.children ?? [], theme, mark)}</Text>;
+function renderSpans(spans: readonly Span[], theme: MarkdownTheme, mark: Mark | null): ReactNode[] {
+  return spans.map((span, index) => {
+    if (typeof span === "string") return marked(span, mark, theme, index);
+    const children = renderSpans(span.children, theme, mark);
+    const { href } = span;
+    if (href === undefined) {
+      return (
+        <Text key={index} style={span.style}>
+          {children}
+        </Text>
+      );
     }
+    return (
+      <Text key={index} accessibilityRole="link" onPress={() => openLink(href)} style={span.style}>
+        {children}
+      </Text>
+    );
   });
 }
 
-function Paragraph({
-  node,
+function SpanText({
+  spans,
   theme,
   style,
 }: {
-  node: MarkdownNode;
+  spans: readonly Span[];
   theme: MarkdownTheme;
   style?: TextStyle;
 }) {
   const highlight = use(HighlightScope);
-  const children = node.children ?? [];
-  const start = highlight ? inlineText(children).indexOf(highlight.text) : -1;
+  const start = highlight ? spanText(spans).indexOf(highlight.text) : -1;
   const lit = start >= 0 && highlight !== null;
   const shown = useRef<View>(null);
   const onShown = lit ? highlight.onShown : undefined;
@@ -183,11 +103,7 @@ function Paragraph({
 
   const text = (
     <Text selectable={theme.selectable} style={[theme.body, style]}>
-      {renderInline(
-        children,
-        theme,
-        lit ? { start, end: start + highlight.text.length, at: 0 } : null,
-      )}
+      {renderSpans(spans, theme, lit ? { start, end: start + highlight.text.length, at: 0 } : null)}
     </Text>
   );
   // Text can't be measured on its own; the view is there to say where it is.
@@ -199,6 +115,25 @@ function Paragraph({
     text
   );
 }
+
+interface FlowProps {
+  nodes: readonly MarkdownNode[];
+  theme: MarkdownTheme;
+  depth: number;
+  compact: boolean;
+}
+
+const Flow = memo(
+  function Flow({ nodes, theme, depth, compact }: FlowProps) {
+    return <SpanText spans={flowSpans(nodes, theme, depth, compact)} theme={theme} />;
+  },
+  (previous, next) =>
+    previous.theme === next.theme &&
+    previous.depth === next.depth &&
+    previous.compact === next.compact &&
+    previous.nodes.length === next.nodes.length &&
+    previous.nodes.every((node, index) => sameNode(node, next.nodes[index])),
+);
 
 function List({ node, theme, live, depth }: BlockProps) {
   const markers = listMarkers(node, depth);
@@ -307,8 +242,8 @@ function Table({ node, theme }: { node: MarkdownNode; theme: MarkdownTheme }) {
                         maxWidth: MAX_CELL_TEXT_WIDTH,
                       }}
                     >
-                      <Paragraph
-                        node={cell}
+                      <SpanText
+                        spans={inlineSpans(cell.children ?? [], theme)}
                         theme={theme}
                         style={{
                           fontWeight: cell.isHeader ? "700" : undefined,
@@ -339,10 +274,6 @@ interface BlockProps {
 const Block = memo(
   function Block({ node, theme, live, depth }: BlockProps) {
     switch (node.type) {
-      case "heading":
-        return (
-          <Paragraph node={node} theme={theme} style={theme.headings[(node.level ?? 1) - 1]} />
-        );
       case "list":
         return <List node={node} theme={theme} live={live} depth={depth} />;
       case "code_block":
@@ -373,15 +304,8 @@ const Block = memo(
         return <Table node={node} theme={theme} />;
       case "horizontal_rule":
         return <View style={{ height: 1, marginVertical: 6, backgroundColor: theme.border }} />;
-      case "html_block":
-      case "math_block":
-        return (
-          <Text selectable={theme.selectable} style={theme.body}>
-            {nodeText(node).replace(/\n$/, "")}
-          </Text>
-        );
       default:
-        return <Paragraph node={node} theme={theme} />;
+        return null;
     }
   },
   (previous, next) =>
@@ -408,12 +332,25 @@ export function MarkdownBlocks({
   depth = 0,
   compact = false,
 }: MarkdownBlocksProps) {
-  return keyedBlocks(nodes).map(({ key, node }, index) => {
+  const keyed = keyedBlocks(nodes);
+  const parts: ReactNode[] = [];
+  for (let index = 0; index < nodes.length;) {
+    const { key, node } = keyed[index];
     const gap = blockGap(nodes[index - 1], node, compact);
-    return (
+    let end = index + 1;
+    if (isFlowing(node)) {
+      while (end < nodes.length && isFlowing(nodes[end])) end += 1;
+    }
+    parts.push(
       <View key={key} style={gap ? { marginTop: gap } : undefined}>
-        <Block node={node} theme={theme} live={live && index === nodes.length - 1} depth={depth} />
-      </View>
+        {isFlowing(node) ? (
+          <Flow nodes={nodes.slice(index, end)} theme={theme} depth={depth} compact={compact} />
+        ) : (
+          <Block node={node} theme={theme} live={live && end === nodes.length} depth={depth} />
+        )}
+      </View>,
     );
-  });
+    index = end;
+  }
+  return parts;
 }
