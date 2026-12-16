@@ -180,9 +180,10 @@ function ReplyError({ error, onRetry }: { error: string | null; onRetry?: () => 
 const SELECT_TEXT_CLOSE_MS = 350;
 
 /**
- * The message's text, selectable, over the whole screen. A full-screen view
- * rather than a sheet: a sheet's drag-to-dismiss takes the long press that
- * starts a selection.
+ * The message's text, selectable, over the whole screen, as one text view so
+ * a selection can run across all of it. A full-screen view rather than a
+ * sheet: a sheet's drag-to-dismiss takes the long press that starts a
+ * selection.
  */
 function SelectText({
   text,
@@ -196,6 +197,14 @@ function SelectText({
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const { colors } = useAppTheme();
+  const quote: QuoteHandler | null =
+    onQuote &&
+    ((quoted, code) => {
+      onClose();
+      // The comment box only gets the keyboard once this screen's window is
+      // gone; asked for while it is closing, focus is lost.
+      setTimeout(() => onQuote(quoted, code), SELECT_TEXT_CLOSE_MS);
+    });
   return (
     <Modal visible animationType="slide" onRequestClose={onClose}>
       <View className="flex-1 bg-background" style={{ paddingTop: insets.top }}>
@@ -203,7 +212,7 @@ function SelectText({
           <Text className="text-lg font-medium text-text">{t("message.selectText")}</Text>
         </View>
         <ScrollView contentContainerClassName="px-5 pb-6 pt-2">
-          <QuoteScope value={onQuote}>
+          <QuoteScope value={quote}>
             <QuoteTarget>
               <Text
                 selectable
@@ -350,19 +359,7 @@ function UserText({
         testID="message-menu"
       />
       {selecting ? (
-        <SelectText
-          text={message.text}
-          onClose={() => setSelecting(false)}
-          onQuote={
-            onQuote &&
-            ((text, code) => {
-              setSelecting(false);
-              // The comment box only gets the keyboard once this screen's
-              // window is gone; asked for while it is closing, focus is lost.
-              setTimeout(() => onQuote(text, code), SELECT_TEXT_CLOSE_MS);
-            })
-          }
-        />
+        <SelectText text={message.text} onClose={() => setSelecting(false)} onQuote={onQuote} />
       ) : null}
     </>
   );
@@ -390,6 +387,7 @@ export const MessageBubble = memo(function MessageBubble({
   const hasText = message.text.length > 0;
   const [foldOpen, setFoldOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [selecting, setSelecting] = useState(false);
   const layout = useMemo(
     () => (isUser ? null : layoutReply(t, message, { showReasoning, activity })),
     [isUser, message, showReasoning, activity, t],
@@ -514,6 +512,17 @@ export const MessageBubble = memo(function MessageBubble({
                   text={layout.answer}
                 />
               ) : null}
+              {layout.answer ? (
+                <Pressable
+                  accessibilityLabel={t("message.selectText")}
+                  accessibilityRole="button"
+                  className="h-9 w-9 items-center justify-center rounded-full active:bg-surface"
+                  onPress={() => setSelecting(true)}
+                  testID="select-reply-button"
+                >
+                  <Icon name="cursor-text" size={19} tone="textMuted" />
+                </Pressable>
+              ) : null}
               {canRegenerate ? (
                 <Pressable
                   accessibilityHint={t("reply.regenerateHint")}
@@ -561,6 +570,13 @@ export const MessageBubble = memo(function MessageBubble({
             </View>
           ) : null}
           {detailsOpen && hasDetails && !streaming ? <ReplyDetails message={message} /> : null}
+          {selecting ? (
+            <SelectText
+              text={layout.answer}
+              onClose={() => setSelecting(false)}
+              onQuote={quoteHandler(message, onQuote)}
+            />
+          ) : null}
         </HighlightScope>
       </QuoteScope>
     </Bubble>
